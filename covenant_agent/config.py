@@ -51,5 +51,5 @@ RASTER_DPI = 150
 # personal address hardcoded here would be indexed permanently. Set
 # SUBMISSION_EMAIL in .env (which is not committed); the run warns if it is
 # missing, because the rules require the field to be filled.
-SUBMISSION_TEAM = os.environ.get("SUBMISSION_TEAM", "kaipbergen")
+SUBMISSION_TEAM = os.environ.get("SUBMISSION_TEAM", "")
 SUBMISSION_EMAIL = os.environ.get("SUBMISSION_EMAIL", "")
