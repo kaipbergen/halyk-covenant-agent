@@ -53,6 +53,12 @@ def main() -> int:
         if cell["status"] not in ("COMPLIANT", "BREACH") or cell["actual"] is None
     ]
     print(f"\nwrote {args.out}: {len(submission['answers'])} scenarios, {cells} cells")
+    for field in ("team", "contact_email"):
+        if not str(submission.get(field) or "").strip():
+            print(
+                f"WARNING: top-level '{field}' is empty - the rules require it filled. "
+                f"Set SUBMISSION_{field.replace('contact_', '').upper()} in .env"
+            )
     if unanswered:
         print(f"INCOMPLETE CELLS ({len(unanswered)}): {', '.join(unanswered)}")
     else:

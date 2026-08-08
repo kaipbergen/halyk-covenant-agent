@@ -9,6 +9,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# Loaded here, in the module every other one imports first, so that settings
+# read at import time see .env. Doing it further down the import graph meant a
+# value defined only in .env resolved to its default depending on import order.
+load_dotenv()
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 DATA_DIR = Path(os.environ.get("COVENANT_DATA_DIR", REPO_ROOT / "agentic-bank-public"))
@@ -39,5 +46,10 @@ LOW_TEXT_PAGE_CHARS = 150
 # figures in these tables while keeping the base64 payload manageable.
 RASTER_DPI = 150
 
+# Identity fields written into submission.json. The contact address is read
+# from the environment only and has no default: this repository is public, and a
+# personal address hardcoded here would be indexed permanently. Set
+# SUBMISSION_EMAIL in .env (which is not committed); the run warns if it is
+# missing, because the rules require the field to be filled.
 SUBMISSION_TEAM = os.environ.get("SUBMISSION_TEAM", "kaipbergen")
-SUBMISSION_EMAIL = os.environ.get("SUBMISSION_EMAIL", "aka.kaipbergen@gmail.com")
+SUBMISSION_EMAIL = os.environ.get("SUBMISSION_EMAIL", "")

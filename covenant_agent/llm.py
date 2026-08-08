@@ -22,13 +22,9 @@ from threading import Lock
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
 from .config import LLM_CACHE_DIR
 from .jsonio import parse_json
 from openai import OpenAI
-
-load_dotenv()
 
 # Kimi K3 emits reasoning tokens before its answer, and they are charged against
 # max_tokens. Every call therefore starts with a budget generous enough for the
