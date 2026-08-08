@@ -16,3 +16,6 @@ agentic-bank-private*/
 *-private/
 private-dataset/
 dataset-private/
+
+# Local Claude Code settings (machine-specific, not shared)
+.claude/
