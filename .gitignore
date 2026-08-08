@@ -1,7 +1,18 @@
 .venv/
 .env
-build/
-build_cold/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Pipeline intermediates: extracted text, page renders, LLM cache, traces.
+build/
+build_*/
+
+# The public dataset is committed so the repo is self-contained and re-runnable.
+# The private dataset released on 9 August must never be: it is the organizers'
+# unpublished evaluation data. Excluded here in advance, by every plausible name.
+agentic-bank-private/
+agentic-bank-private*/
+*-private/
+private-dataset/
+dataset-private/

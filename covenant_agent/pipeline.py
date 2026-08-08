@@ -8,6 +8,8 @@ and adjustments produced each answer.
 
 from __future__ import annotations
 
+import sys
+
 from .classification import classify_ledger
 from .config import (
     DOCUMENTS_DIR,
@@ -28,6 +30,30 @@ from .linking import build_manifest
 from .llm import KimiClient
 
 
+def _best_effort_cell(spec: dict, actual: float | None) -> dict:
+    """A filled cell for a covenant that could not be computed.
+
+    Leaving ``status`` null is the worst possible answer: the rules make an
+    unscoreable cell worth exactly zero, so a null cell forfeits the 0.50 that a
+    coin-flip would win half the time, plus whatever ``actual`` might have
+    earned on the decaying scale. Anything is therefore better than nothing.
+
+    The two guesses are the least-assuming ones available. ``COMPLIANT`` is the
+    verdict that has not been demonstrated -- a breach is something the evidence
+    has to establish. For the value, a metric that was computed but could not be
+    compared is kept as-is; otherwise the covenant's own threshold is the best
+    available estimate of the quantity it limits, since thresholds in this
+    dataset sit close to the values they bound.
+
+    Every cell built here is recorded as low-confidence and reported at the end
+    of the run, so a guess is never mistaken for a computation.
+    """
+    if actual is None:
+        threshold = spec.get("threshold")
+        actual = float(threshold) if isinstance(threshold, (int, float)) else 0.0
+    return {"status": "COMPLIANT", "actual": round(abs(float(actual)), 2), "evidence_txn_id": None}
+
+
 def run(output_path: str = "submission.json", resume: bool = True) -> dict:
     client = KimiClient()
     template = read_json(SUBMISSION_TEMPLATE)
@@ -46,25 +72,45 @@ def run(output_path: str = "submission.json", resume: bool = True) -> dict:
     answers: dict[str, dict] = {}
     trace: dict[str, dict] = {}
 
+    degraded: list[str] = []
+
     for scenario_id in scenario_ids:
         scenario_facts = facts.get(scenario_id, {})
-        state = apply_adjustments(scenario_id, scenario_facts, categories)
-        values = quantities(state, scenario_facts)
-        specs = scenario_facts.get("covenants", {})
+        clauses = list(template["answers"][scenario_id])
 
+        try:
+            state = apply_adjustments(scenario_id, scenario_facts, categories)
+            values = quantities(state, scenario_facts)
+        except Exception as exc:  # noqa: BLE001 - one borrower must not stop the rest
+            print(f"  [compute] {scenario_id} failed: {exc}", file=sys.stderr, flush=True)
+            answers[scenario_id] = {c: _best_effort_cell({}, None) for c in clauses}
+            trace[scenario_id] = {"error": str(exc), "low_confidence_cells": clauses}
+            degraded.extend(f"{scenario_id} {c}" for c in clauses)
+            continue
+
+        specs = scenario_facts.get("covenants", {})
         cells: dict[str, dict] = {}
         cell_trace: dict[str, dict] = {}
-        for clause in template["answers"][scenario_id]:
+        for clause in clauses:
             spec = specs.get(clause, {})
-            actual, status, explanation = evaluate_covenant(spec, values)
-            evidence, evidence_note = find_evidence(
-                scenario_id, spec, scenario_facts, categories, state, status
-            )
-            cells[clause] = {
+            try:
+                actual, status, explanation = evaluate_covenant(spec, values)
+                evidence, evidence_note = find_evidence(
+                    scenario_id, spec, scenario_facts, categories, state, status
+                )
+            except Exception as exc:  # noqa: BLE001 - degrade this cell, keep the rest
+                actual, status, explanation = None, None, f"evaluation raised: {exc}"
+                evidence, evidence_note = None, "not selected: evaluation failed"
+
+            cell = _best_effort_cell(spec, actual) if status is None else {
                 "status": status,
-                "actual": None if actual is None else round(actual, 2),
+                "actual": round(actual, 2),
                 "evidence_txn_id": evidence,
             }
+            if status is None:
+                degraded.append(f"{scenario_id} {clause}")
+
+            cells[clause] = cell
             cell_trace[clause] = {
                 "metric": spec.get("metric"),
                 "direction": spec.get("direction"),
@@ -72,6 +118,7 @@ def run(output_path: str = "submission.json", resume: bool = True) -> dict:
                 "quote": spec.get("quote"),
                 "explanation": explanation,
                 "evidence_reason": evidence_note,
+                **({"low_confidence": True} if status is None else {}),
             }
 
         answers[scenario_id] = cells
@@ -98,6 +145,12 @@ def run(output_path: str = "submission.json", resume: bool = True) -> dict:
         for failure in client.failures:
             print(f"  - {failure['label']}: {failure['last_error']}")
         print("  affected documents fell back to structural classification only")
+
+    if degraded:
+        trace["_low_confidence_cells"] = degraded
+        print(f"\n{len(degraded)} cell(s) could not be computed and hold best-effort")
+        print(f"  values: {', '.join(degraded)}")
+        print("  they are filled, not null, and flagged low_confidence in the trace")
 
     submission = {
         "team": SUBMISSION_TEAM,

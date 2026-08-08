@@ -153,11 +153,19 @@ def apply_adjustments(scenario_id: str, facts: dict, categories: dict[str, str])
     # --- accepted reclassifications only ----------------------------------
     for finding in adjustments.get("reclassifications") or []:
         if not finding.get("applied"):
-            state.notes.append(
-                f"reclassification to {finding.get('to_category')} "
-                f"({finding.get('counterparty') or finding.get('txn_id')}) "
-                f"was considered and declined - not applied"
+            subject = finding.get("counterparty") or finding.get("txn_id") or "unidentified item"
+            target = finding.get("to_category")
+            # Two different things reach this branch: a finding the auditor
+            # considered and declined, and one the document merely mentions
+            # without reaching a conclusion (typically deferring to the separate
+            # agreed-procedures report). Neither is applied, but saying "declined"
+            # for the second would misdescribe the document.
+            reason = (
+                f"not applied - reclassification to {target} was considered and declined"
+                if target
+                else "not applied - mentioned without a stated conclusion"
             )
+            state.notes.append(f"{subject}: {reason}")
             continue
         target = _match_transaction(
             transactions, finding.get("txn_id"), finding.get("counterparty"), finding.get("amount")
