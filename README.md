@@ -8,10 +8,14 @@ It is a standalone, re-runnable program. It makes its own model calls, and
 running it with nothing but an API key reproduces `submission.json`.
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp env.example .env          # fill in MODAL_API_KEY
 .venv/bin/python scripts/run_pipeline.py
 ```
+
+Requires **Python 3.10–3.13** (developed and verified on 3.12). Only three
+dependencies: `openai`, `pymupdf`, `python-dotenv`. Point it at another dataset
+with `--data path/to/dataset`; `--fresh` recomputes every stage from scratch.
 
 **Model:** `moonshotai/Kimi-K3`, served on Modal's OpenAI-compatible Shared API
 and called with the standard `openai` Python SDK. No other provider is used.
