@@ -17,7 +17,14 @@ from functools import lru_cache
 
 from .config import LEDGER_CSV
 
-TXN_ID_RE = re.compile(r"^TXN-([A-Za-z0-9]+)-\d+$")
+# ``TXN-{scenario}-...``. Everything after the scenario segment is an internal
+# sequence whose shape is not fixed: most borrowers use a plain number
+# (``TXN-P4-0007``) but some interpose a category segment
+# (``TXN-KC-CAP-29``). Only the segment immediately after ``TXN-`` identifies
+# the borrower, so that is all this matches -- requiring a numeric tail silently
+# dropped every row of one borrower, leaving it with no transactions at all and
+# no error to show for it.
+TXN_ID_RE = re.compile(r"^TXN-([A-Za-z0-9]+)-.+$")
 
 
 @dataclass(frozen=True)
@@ -65,7 +72,7 @@ def load_ledger() -> tuple[Transaction, ...]:
 
 @lru_cache(maxsize=1)
 def account_to_scenario() -> dict[str, str]:
-    """Map ``ACC-####`` to ``scenario_id`` using the ledger's own pairing.
+    """Map each ``account_id`` to its ``scenario_id`` using the ledger's own pairing.
 
     Only unambiguous 1:1 pairs are returned; an account that appears under two
     scenario prefixes would make every document linked through it unsafe.

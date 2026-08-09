@@ -10,13 +10,18 @@ build/
 build_*/
 
 # The public dataset is committed so the repo is self-contained and re-runnable.
-# The private dataset released on 9 August must never be: it is the organizers'
-# unpublished evaluation data. Excluded here in advance, by every plausible name.
-agentic-bank-private/
-agentic-bank-private*/
-*-private/
-private-dataset/
-dataset-private/
+# The evaluation dataset must never be: it is the organizers' unpublished data.
+#
+# Ignore every agentic-bank-* folder EXCEPT the public one, rather than guessing
+# at names. An earlier version listed plausible names ("*-private" and friends)
+# and did not match the folder that actually arrived, "agentic-bank-hidden" --
+# guessing the name is exactly the wrong shape for this rule.
+agentic-bank-*/
+!agentic-bank-public/
+!agentic-bank-public/**
+
+# Per-run outputs for datasets other than the public one.
+submission_hidden.json
 
 # Local Claude Code settings (machine-specific, not shared)
 .claude/

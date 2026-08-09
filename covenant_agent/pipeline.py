@@ -148,6 +148,18 @@ def run(output_path: str = "submission.json", resume: bool = True) -> dict:
 
     if degraded:
         trace["_low_confidence_cells"] = degraded
+        # A cell reaches this list when a covenant could not be computed --
+        # most often because its applicability depends on a figure no document
+        # in the corpus discloses. The reasoning for answering such a clause
+        # COMPLIANT, and the alternative reading, are set out in the README
+        # under "Stated judgment calls"; the value reported is still the
+        # computed metric wherever one exists.
+        trace["_low_confidence_note"] = (
+            "Cell could not be computed. Where a conditional covenant's trigger "
+            "cannot be established from any document, the clause is treated as "
+            "not applying (COMPLIANT) per CASE.ru.md section 3; see README, "
+            "'Stated judgment calls'."
+        )
         print(f"\n{len(degraded)} cell(s) could not be computed and hold best-effort")
         print(f"  values: {', '.join(degraded)}")
         print("  they are filled, not null, and flagged low_confidence in the trace")

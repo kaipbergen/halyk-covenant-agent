@@ -39,7 +39,9 @@ from .metrics import ALL_CATEGORIES, quantity_catalogue
 COVENANT_PROMPT = """Прочитай статью о финансовых ковенантах кредитного договора.
 Верни ТОЛЬКО JSON, без пояснений.
 
-Для КАЖДОГО пункта (6.1, 6.2, 6.3 и т.п.) опиши, что именно нужно вычислить.
+Опиши КАЖДЫЙ пункт статьи, сколько бы их ни было. Номера пунктов бери ровно
+такими, как они напечатаны (например 6.1, 6.4 или 5.2) — не переименовывай их
+и не пропускай ни одного.
 
 metric — формула из перечисленных ниже величин. Разрешены только: имена величин,
 числа, + - * / ( ) и функции max(...) / min(...). Никаких других слов.
@@ -47,13 +49,25 @@ direction — "max", если ковенант устанавливает вер
             "min", если нижнюю («не менее», «не ниже»).
 threshold — числовой порог без разделителей и знака валюты.
 unit — "usd" для денежных сумм, "ratio" для коэффициентов и долей.
-applies_if — формула-условие, если ковенант применяется только при её выполнении
-             («применяется только при условии, что...»), иначе null.
+applies_if — формула-условие, если обязательство возникает или снимается в
+             зависимости от неё. Это ОБЯЗАТЕЛЬНО заполняется, когда пункт
+             построен как «Если <условие>, то Заёмщик обязуется...» или когда
+             сказано «пока <условие>, ограничение не применяется»,
+             «применяется только при условии, что...». Условие относится к
+             применимости пункта, а не к самому измеряемому показателю: сам
+             показатель всё равно указывается в metric. Если условие не
+             выражается доступными величинами, всё равно запиши его формулой из
+             тех величин, которые ему соответствуют. Иначе null.
 applies_if_operator — ">", ">=", "<", "<=" или null.
 applies_if_value — число или null.
 single_transaction_test — true, если ковенант по своей природе решается одной
              операцией; false для коэффициентных и агрегатных тестов.
 quote — дословная цитата определения показателя из договора, не более 30 слов.
+
+Величины с префиксом GROUP_ относятся ИСКЛЮЧИТЕЛЬНО к консолидированным
+показателям Группы по отчётности материнской компании. Если ковенант измеряет
+показатель самого Заёмщика, не используй GROUP_-величины, даже если подходящей
+величины в списке нет.
 
 ДОСТУПНЫЕ ВЕЛИЧИНЫ:
 {catalogue}
@@ -131,17 +145,28 @@ off_ledger_obligations — обязательства, раскрытые в п�
 GROUP_PROMPT = """Прочитай консолидированную отчётность материнской компании.
 Верни ТОЛЬКО JSON, без пояснений.
 
-Капитальные затраты Группы редко указаны прямо. Если приведена сверка основных
-средств (остаток на начало года, амортизация за год, остаток на конец года), то
-поступления = остаток на конец - остаток на начало + амортизация; используй её,
-но ТОЛЬКО если в отчётности сказано, что выбытий основных средств не было.
+В примечаниях встречаются ДВА разных набора данных. Заполни те поля, которые
+есть; отсутствующие оставь null. Ничего не додумывай и не считай сам.
 
-Бери суммы из примечания со сверкой (точные доллары), а не из отчётных форм,
-которые могут быть выражены в тысячах.
+(A) Сверка основных средств: остаток на начало года, амортизация за год, остаток
+    на конец года, и — если указано — выбытия. Заполни ppe_opening, depreciation,
+    ppe_closing, disposals. no_disposals = true, только если в отчётности прямо
+    сказано, что выбытий не было.
+
+(B) Отдельные финансовые показатели: заимствования и обязательства по финансовой
+    аренде (краткосрочные и долгосрочные), операционная прибыль, амортизация.
+    Заполни borrowings_current, borrowings_non_current, finance_leases_current,
+    finance_leases_non_current, operating_profit, depreciation_amortisation.
+
+Бери суммы из примечаний (точные доллары), а не из отчётных форм, которые
+обычно выражены в тысячах.
 
 Формат:
-{{"ppe_opening":148028989.69,"ppe_closing":154050122.81,"depreciation":15826229.43,
-"no_disposals":true,"group_capex_stated":null}}
+{{"ppe_opening":null,"ppe_closing":null,"depreciation":null,"disposals":null,
+"no_disposals":false,"group_capex_stated":null,
+"borrowings_current":null,"borrowings_non_current":null,
+"finance_leases_current":null,"finance_leases_non_current":null,
+"operating_profit":null,"depreciation_amortisation":null}}
 
 ДОКУМЕНТ:
 {document}"""
@@ -308,16 +333,39 @@ def read_group_figures(client: KimiClient, docs: list[LinkedDoc]) -> dict:
         return {}
     body = "\n\n".join(_strip_page_markers(document_text(d)) for d in docs)
     payload = _ask(client, GROUP_PROMPT.format(document=body[:16000]), max_tokens=6000)
-    if payload.get("group_capex_stated") is not None:
-        payload["group_capex"] = float(payload["group_capex_stated"])
-    elif payload.get("no_disposals") and all(
-        payload.get(k) is not None for k in ("ppe_opening", "ppe_closing", "depreciation")
-    ):
-        # Additions are the only movement left once disposals are ruled out.
+    def number(key):
+        value = payload.get(key)
+        return float(value) if isinstance(value, (int, float)) else None
+
+    if number("group_capex_stated") is not None:
+        payload["group_capex"] = number("group_capex_stated")
+    elif all(number(k) is not None for k in ("ppe_opening", "ppe_closing", "depreciation")):
+        # Additions are what is left of the movement once depreciation and any
+        # disposals are accounted for. A rollforward that lists no disposals line
+        # is treated as having none: requiring an explicit "no disposals""" """
+        # sentence discarded otherwise-complete notes that simply do not say it.
         payload["group_capex"] = (
-            float(payload["ppe_closing"])
-            - float(payload["ppe_opening"])
-            + float(payload["depreciation"])
+            number("ppe_closing")
+            - number("ppe_opening")
+            + number("depreciation")
+            + (number("disposals") or 0.0)
+        )
+
+    debt_parts = [
+        number(k)
+        for k in (
+            "borrowings_current",
+            "borrowings_non_current",
+            "finance_leases_current",
+            "finance_leases_non_current",
+        )
+    ]
+    if any(p is not None for p in debt_parts):
+        payload["group_total_debt"] = sum(p for p in debt_parts if p is not None)
+
+    if number("operating_profit") is not None:
+        payload["group_ebitda"] = number("operating_profit") + (
+            number("depreciation_amortisation") or 0.0
         )
     return payload
 

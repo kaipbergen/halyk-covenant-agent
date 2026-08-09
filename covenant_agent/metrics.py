@@ -76,8 +76,16 @@ DERIVED_QUANTITIES = {
     "досье KYC, независимо от категории расхода.",
     "ASSET_TRANSFERS_TO_UNRESTRICTED_SUBSIDIARIES": "Передачи капитальных активов только "
     "тем дочерним организациям, которые признаны неограниченными.",
+    "TOTAL_DEBT": "Совокупный долг САМОГО ЗАЁМЩИКА (все процентные заимствования и "
+    "обязательства по финансовой аренде). Это балансовый показатель: он берётся из "
+    "раскрытий и отсутствует, если ни один документ заёмщика его не приводит.",
     "GROUP_CAPEX": "Капитальные затраты Группы по консолидированной отчётности материнской "
     "компании.",
+    "GROUP_TOTAL_DEBT": "Совокупный долг ГРУППЫ по консолидированной отчётности материнской "
+    "компании. Использовать ТОЛЬКО если в тексте ковенанта прямо сказано «Группы» или "
+    "«консолидированный». Для долга самого Заёмщика НЕ подходит.",
+    "GROUP_EBITDA": "EBITDA ГРУППЫ по консолидированной отчётности материнской компании. "
+    "Использовать ТОЛЬКО для консолидированных показателей Группы, не для Заёмщика.",
     "REVENUE_Q1": "Выручка, признанная в первом квартале периода.",
     "REVENUE_Q2": "Выручка, признанная во втором квартале периода.",
     "REVENUE_Q3": "Выручка, признанная в третьем квартале периода.",
@@ -107,3 +115,14 @@ def quantity_catalogue() -> dict[str, str]:
             f"категории «{category}»."
         )
     return out
+
+
+# Quantities that come from a document rather than from the ledger. A ledger
+# category with no transactions is genuinely zero; a group figure with no group
+# report is *unknown*, and silently treating it as zero produces a confident
+# wrong answer instead of an admission. These are therefore left absent from the
+# values map when unavailable, so any formula referencing one fails loudly and
+# the cell is flagged rather than quietly computed against nothing.
+DOCUMENT_SOURCED_QUANTITIES = frozenset(
+    {"TOTAL_DEBT", "GROUP_CAPEX", "GROUP_TOTAL_DEBT", "GROUP_EBITDA"}
+)

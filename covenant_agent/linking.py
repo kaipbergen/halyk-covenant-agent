@@ -26,6 +26,7 @@ replaced it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
@@ -34,8 +35,6 @@ from .ingest import DocInfo, load_index, rasterize_page
 from .jsonio import parse_json, write_json
 from .llm import KimiClient, LlmCallFailed
 from .vision import read_identity, read_table, render_table
-
-ACCOUNT_RE = re.compile(r"ACC-?(\d{3,6})")
 
 # Document roles the compute stage knows how to consume. Anything else is
 # noise, however plausibly it is branded.
@@ -72,11 +71,19 @@ COVENANT_ARTICLE_RE = re.compile(r"Стать[яи]\s+\d+\s*[—–-]\s*[^\n]{0,
 # threshold for the previous year's.
 SUPERSEDED_MARKERS = (
     "НЕДЕЙСТВУЮЩАЯ РЕДАКЦИЯ",
-    "НЕ ПРИМЕНЯЕТСЯ",
     "ЗАМЕНЕНА ОКОНЧАТЕЛЬНЫМ",
     "НЕ ЯВЛЯЕТСЯ ОКОНЧАТЕЛЬНОЙ",
     "ПРОЕКТ — ПРОМЕЖУТОЧНАЯ ВЕДОМОСТЬ",
 )
+
+# Supersession is announced as a banner at the very top of the document, never
+# buried in the body. Scoping the search to the opening matters because covenant
+# text legitimately contains phrases that read like disclaimers out of context:
+# "Пока Коэффициент долговой нагрузки не превышает 3.00x, указанное ограничение
+# Капитальных затрат не применяется" is a conditional carve-out inside a
+# *governing* agreement. Matching such a phrase anywhere in the file discarded
+# six current agreements and left those borrowers with no covenants at all.
+SUPERSEDED_BANNER_CHARS = 1200
 
 CLASSIFY_PROMPT = """Ты классифицируешь документ из архива банка. Верни ТОЛЬКО JSON.
 
@@ -98,10 +105,11 @@ CLASSIFY_PROMPT = """Ты классифицируешь документ из �
 ПРИМЕНЯЕТСЯ», «не является окончательной позицией». Иначе false.
 
 organisation — название организации, которой посвящён документ, дословно, без изменений.
-account_id — счёт вида ACC-#### если он указан, иначе null.
+account_id — идентификатор счёта ровно в том виде, в каком он напечатан в
+документе (формат может быть любым), если он указан; иначе null.
 
 Формат ответа:
-{"role":"...","superseded":true|false,"organisation":"...","account_id":"ACC-0000"|null}
+{"role":"...","superseded":true|false,"organisation":"...","account_id":"<как в документе>"|null}
 
 ДОКУМЕНТ:
 """
@@ -134,9 +142,28 @@ def _normalise_name(name: str | None) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def accounts_in_text(text: str) -> list[str]:
-    """Find account codes, tolerating letter-spaced typography in headers."""
-    return sorted({f"ACC-{m}" for m in ACCOUNT_RE.findall(re.sub(r"\s+", "", text))})
+def accounts_in_text(text: str, known: Iterable[str]) -> list[str]:
+    """Find which of the ledger's account identifiers a document mentions.
+
+    Matching is against the identifiers the ledger actually contains rather than
+    against a pattern. Account numbering is not guaranteed to share one shape --
+    alongside the usual ``ACC-1234`` a borrower may be keyed as ``TELE-4471`` --
+    and a regex written around one shape silently finds nothing for the others,
+    which loses that borrower's entire document set without raising anything.
+
+    Whitespace is stripped from both sides before comparing, because document
+    headers are typeset with letter spacing that survives text extraction as
+    literal spaces ("A C C - 7 8 0 4").
+    """
+    flat = re.sub(r"\s+", "", text)
+    hits = {a for a in known if a and re.sub(r"\s+", "", a) in flat}
+    # One identifier can be a substring of a longer one; keep only the maximal
+    # matches so "ACC-780" never shadows "ACC-7804".
+    return sorted(
+        a
+        for a in hits
+        if not any(b != a and re.sub(r"\s+", "", a) in re.sub(r"\s+", "", b) for b in hits)
+    )
 
 
 def _document_head(text: str, limit: int = 3500) -> str:
@@ -169,7 +196,7 @@ def _read_pages_with_vision(client: KimiClient, doc: DocInfo, pages: list[int]) 
     return out
 
 
-def _classify_one(client: KimiClient, doc: DocInfo) -> LinkedDoc:
+def _classify_one(client: KimiClient, doc: DocInfo, known_accounts: set[str]) -> LinkedDoc:
     text = (TEXT_DIR / f"{doc.doc_id}.txt").read_text(encoding="utf-8")
     vision_text: dict[str, str] = {}
 
@@ -201,12 +228,12 @@ def _classify_one(client: KimiClient, doc: DocInfo) -> LinkedDoc:
     elif role == "decoy" and TXN_REFERENCE_RE.search(text):
         role = "borrower_records"
 
-    upper = text.upper()
-    superseded = bool(verdict.get("superseded")) or any(m in upper for m in SUPERSEDED_MARKERS)
+    banner = _document_head(text, SUPERSEDED_BANNER_CHARS).upper()
+    superseded = bool(verdict.get("superseded")) or any(m in banner for m in SUPERSEDED_MARKERS)
 
     # The account code found in the text outranks the model's echo of it: a
     # regex over whitespace-stripped text cannot hallucinate a digit.
-    found = accounts_in_text(text)
+    found = accounts_in_text(text, known_accounts)
     if len(found) == 1:
         account_id, source = found[0], "text"
     elif len(found) > 1:
@@ -233,11 +260,14 @@ def _classify_one(client: KimiClient, doc: DocInfo) -> LinkedDoc:
 
 def build_manifest(client: KimiClient | None = None, workers: int = 8) -> list[LinkedDoc]:
     """Classify every ingested document and link it to a scenario."""
+    from .ledger import account_to_scenario
+
     client = client or KimiClient()
     index = load_index()
+    known_accounts = set(account_to_scenario())
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        linked = list(pool.map(lambda d: _classify_one(client, d), index))
+        linked = list(pool.map(lambda d: _classify_one(client, d, known_accounts), index))
 
     _attach_scenarios(linked)
 

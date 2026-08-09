@@ -25,6 +25,7 @@ from .formula import FormulaError, evaluate
 from .ledger import Transaction, transactions_for
 from .metrics import (
     DERIVED_QUANTITIES,
+    DOCUMENT_SOURCED_QUANTITIES,
     EXPENSE_CATEGORIES,
     EXPENSE_QUANTITIES,
     INFLOW_QUANTITIES,
@@ -282,7 +283,18 @@ def quantities(state: Adjusted, facts: dict) -> dict[str, float]:
         and normalise_entity(t.counterparty) in state.unrestricted_subsidiaries
     )
 
-    values["GROUP_CAPEX"] = float((facts.get("group") or {}).get("group_capex") or 0.0)
+    # Group figures are set only when the parent's report actually supplied
+    # them. Leaving them absent (rather than zero) makes any formula that needs
+    # one fail in the evaluator, which flags the cell -- a missing group report
+    # must not quietly become "the Group spent nothing".
+    group = facts.get("group") or {}
+    for name, key in (
+        ("GROUP_CAPEX", "group_capex"),
+        ("GROUP_TOTAL_DEBT", "group_total_debt"),
+        ("GROUP_EBITDA", "group_ebitda"),
+    ):
+        if isinstance(group.get(key), (int, float)):
+            values[name] = float(group[key])
 
     for quarter in (1, 2, 3, 4):
         values[f"REVENUE_Q{quarter}"] = sum(
@@ -293,8 +305,11 @@ def quantities(state: Adjusted, facts: dict) -> dict[str, float]:
             and _quarter(t.date) == quarter
         )
 
+    # Ledger-derived quantities default to zero because an empty category really
+    # is zero. Document-sourced ones deliberately do not (see above).
     for name in DERIVED_QUANTITIES:
-        values.setdefault(name, 0.0)
+        if name not in DOCUMENT_SOURCED_QUANTITIES:
+            values.setdefault(name, 0.0)
     return values
 
 
