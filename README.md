@@ -1,293 +1,320 @@
 # Covenant Compliance Agent — Halyk AI Challenge
 
-An agent that reads a folder of unlabelled financial PDFs and a single flat
-transaction ledger, and decides for each borrower whether each of its loan
-covenants is complied with or breached.
-
-It is a standalone, re-runnable program. It makes its own model calls, and
-running it with nothing but an API key reproduces `submission.json`.
-
-```bash
-python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp env.example .env          # fill in MODAL_API_KEY
-.venv/bin/python scripts/run_pipeline.py
-```
-
-Requires **Python 3.10–3.13** (developed and verified on 3.12). Only three
-dependencies: `openai`, `pymupdf`, `python-dotenv`. Point it at another dataset
-with `--data path/to/dataset`; `--fresh` recomputes every stage from scratch.
-
-**Model:** `moonshotai/Kimi-K3`, served on Modal's OpenAI-compatible Shared API
-and called with the standard `openai` Python SDK. No other provider is used.
+> **In English, briefly.** An agent that reads a folder of unlabelled financial
+> PDFs and one flat transaction ledger, and decides for each borrower whether
+> each loan covenant is complied with or breached. Standalone and re-runnable:
+> it makes its own model calls, and an API key is all that is needed to
+> reproduce `submission.json`. Model: `moonshotai/Kimi-K3` on Modal's
+> OpenAI-compatible Shared API. Scores **35.000 / 36.0 (97.2%)** on the public
+> set, with all 36 `actual` values matching the key exactly. The full
+> documentation below is in Russian; all code, identifiers and comments are in
+> English.
 
 ---
 
-## What makes this problem hard
+Агент читает папку неразмеченных финансовых PDF-документов и один плоский реестр
+транзакций и определяет для каждого заёмщика, соблюдён или нарушен каждый из его
+кредитных ковенантов.
 
-The difficulty is not the arithmetic — it is that almost nothing needed to do the
-arithmetic is where you would expect it, and several things that look like the
-answer are planted to mislead.
+Это самостоятельная программа, которую можно запускать повторно. Она сама
+выполняет обращения к модели, и для воспроизведения `submission.json` не нужно
+ничего, кроме API-ключа.
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp env.example .env          # укажите MODAL_API_KEY
+.venv/bin/python scripts/run_pipeline.py
+```
+
+Требуется **Python 3.10–3.13** (разработано и проверено на 3.12). Всего три
+зависимости: `openai`, `pymupdf`, `python-dotenv`. Указать другой набор данных
+можно через `--data path/to/dataset`; `--fresh` пересчитывает все этапы заново.
+
+**Модель:** `moonshotai/Kimi-K3`, размещённая в Modal Shared API, совместимом с
+OpenAI, вызывается через стандартный Python SDK `openai`. Никакой другой
+провайдер не используется.
+
+---
+
+## В чём сложность задачи
+
+Сложность не в арифметике, а в том, что почти ничего из необходимого для расчёта
+не лежит там, где этого ждёшь, а несколько вещей, похожих на ответ, размещены
+для того, чтобы ввести в заблуждение.
 
 | | |
 |---|---|
-| The ledger has **no category column** | Every metric — revenue, CapEx, payroll, utilities — has to be reconstructed from free-text descriptions |
-| Counterparty names are **noise** | A tax payment is booked against "Ironwood Insurance LLC"; only the description carries the signal |
-| Filenames are **opaque hashes** | ~72% of the documents are decoys, some branded with a real borrower's name |
-| Borrower names are **near-duplicates** | "Shymkent Refinery Services JSC" and "Shymkent Refinery JSC" are different borrowers |
-| Every borrower has **two loan agreements** | One is a superseded revision carrying last year's thresholds |
-| Some tables are **raster images** | Text extraction returns cleanly and empty; one entire document has no text layer |
-| Some ledger amounts are **blank** | Not zero — empty, with the real figure disclosed only in a memo |
-| Auditors record **rejected** adjustments | Listed beside accepted ones; applying one is the trap |
-| Covenant formulas are **bespoke** | Clause "6.1" is a slot, not a metric — 36 cells, no two alike |
+| В реестре **нет колонки категории** | Каждый показатель — выручку, капитальные затраты, расходы на персонал, коммунальные услуги — приходится восстанавливать из текстовых описаний |
+| Названия контрагентов — **шум** | Налоговый платёж проведён по контрагенту «Ironwood Insurance LLC»; сигнал несёт только описание |
+| Имена файлов — **непрозрачные хеши** | около 72% документов — обманки, часть из них подписана реальным названием заёмщика |
+| Названия заёмщиков **почти совпадают** | «Shymkent Refinery Services JSC» и «Shymkent Refinery JSC» — разные заёмщики |
+| У каждого заёмщика **два кредитных договора** | Один — недействующая редакция с порогами прошлого года |
+| Часть таблиц — **растровые изображения** | Извлечение текста отрабатывает штатно и возвращает пустоту; у одного документа текстового слоя нет вовсе |
+| Часть сумм в реестре **пустые** | Не нули — пустые значения, при этом фактическая сумма раскрыта только в служебной записке |
+| Аудиторы фиксируют **отклонённые** корректировки | Они перечислены рядом с принятыми; применить такую — и есть ловушка |
+| Формулы ковенантов **индивидуальны** | Пункт «6.1» — это позиция, а не показатель: 36 ячеек, и ни одна не повторяет другую |
 
-## How it works
+## Как это устроено
 
-Seven stages, each writing its output under `build/` so a run can be inspected
-and audited rather than taken on trust.
+Семь этапов; каждый записывает результат в `build/`, чтобы запуск можно было
+проверить и проаудировать, а не принимать на веру.
 
 ```
 documents/*.pdf ─┐
-                 ├─► 1 ingest ──► text + page index (which pages have no text layer)
+                 ├─► 1 ingest ──► текст + индекс страниц (у каких нет текстового слоя)
                  │
-                 ├─► 2 link ────► manifest: doc → role → borrower
-                 │                 (+ vision reads for pages with no text)
-                 ├─► 3 covenants ► one formula spec per clause
-                 ├─► 4 facts ────► related parties, adjustments, group figures
-ledger.csv ──────┼─► 5 classify ► every transaction → one category
+                 ├─► 2 link ────► манифест: документ → роль → заёмщик
+                 │                 (+ чтение изображений для страниц без текста)
+                 ├─► 3 covenants ► по одной формульной спецификации на пункт
+                 ├─► 4 facts ────► связанные стороны, корректировки, данные Группы
+ledger.csv ──────┼─► 5 classify ► каждая транзакция → одна категория
                  │
-                 ├─► 6 compute ──► adjustments applied, formulas evaluated
-                 └─► 7 evidence ─► counterfactual: which txn decides the verdict
+                 ├─► 6 compute ──► применены корректировки, вычислены формулы
+                 └─► 7 evidence ─► контрфактическая проверка: какая транзакция решает исход
                                     │
                                     └─► submission.json + build/trace.json
 ```
 
-**The model reads; the code computes.** The model is asked what a clause *means* —
-it writes each covenant down as a formula over named quantities
-(`CAPEX / (OPERATING_EXPENSES + LEASE_RENT)`). Evaluating that formula is done by
-`covenant_agent/formula.py`, a restricted evaluator that walks Python's parse tree
-and rejects anything outside `+ - * /`, parentheses and `max`/`min`. No covenant
-arithmetic is ever performed inside a model call. A formula naming a quantity the
-pipeline cannot produce fails loudly at parse time instead of quietly evaluating
-to zero.
+**Модель читает, код считает.** Модель отвечает на вопрос, что *означает* пункт:
+она записывает каждый ковенант формулой из именованных величин
+(`CAPEX / (OPERATING_EXPENSES + LEASE_RENT)`). Вычисляет эту формулу
+`covenant_agent/formula.py` — ограниченный интерпретатор, который обходит дерево
+разбора Python и отвергает всё, кроме `+ - * /`, скобок и `max`/`min`.
+Арифметика ковенантов никогда не выполняется внутри обращения к модели. Формула,
+ссылающаяся на величину, которую конвейер не умеет получать, падает с ошибкой на
+этапе разбора, а не вычисляется молча в ноль.
 
-### Design decisions worth calling out
+### Проектные решения, которые стоит отметить
 
-**Account id is the join key; the company name is only a cross-check.** Borrower
-names differ by one word on purpose, so fuzzy matching would merge two borrowers'
-evidence. Account codes are matched against a whitespace-stripped copy of the
-text, because document headers are typeset with letter spacing that survives
-extraction as `A C C - 7 8 0 4`.
+**Ключ связи — идентификатор счёта; название компании только перепроверяет
+его.** Названия заёмщиков намеренно отличаются одним словом, поэтому нечёткое
+сопоставление смешало бы доказательства двух разных заёмщиков. Коды счетов
+ищутся в копии текста с удалёнными пробелами, потому что заголовки документов
+свёрстаны с разрядкой, которая переживает извлечение текста в виде
+`A C C - 7 8 0 4`.
 
-**Low-text pages are read as images.** A page with almost no extractable text is
-assumed to be hiding a table, not to be empty. This is the highest-risk failure
-mode in the dataset: it produces no error, just missing numbers. One KYC dossier
-has no text layer at all on any page and is invisible to text-only linking.
+**Страницы с малым количеством текста читаются как изображения.** Предполагается,
+что страница, из которой почти не извлекается текст, скрывает таблицу, а не
+пуста. Это самый опасный тип отказа в этом наборе данных: ошибки не возникает,
+просто пропадают числа. У одного досье KYC текстового слоя нет ни на одной
+странице, и для связывания по тексту оно невидимо.
 
-**Superseded material is detected, never assumed.** Both an old loan-agreement
-revision and an auditor's interim draft are present for some borrowers, each
-carrying an explicit in-text notice and each contradicting the document that
-replaced it. Filenames carry no ordering information, so "most recent" is not
-available as a heuristic.
+**Недействующие материалы выявляются, а не предполагаются.** У части заёмщиков
+присутствуют и старая редакция кредитного договора, и промежуточная ведомость
+аудитора: каждая содержит прямое указание в тексте и каждая противоречит
+документу, который её заменил. Имена файлов не несут информации о порядке,
+поэтому эвристика «самый свежий» недоступна.
 
-**Refunds are excluded by sign, not by judgement.** Expenses are booked negative
-and every reversal of an expense is positive, so an expense total sums only the
-negative rows of its category. Large positive rows like "VAT refund received" and
-"Payroll advance recovered" are thereby kept out of revenue without anyone having
-to classify them as reversals.
+**Возвраты исключаются по знаку, а не по суждению.** Расходы проведены
+отрицательными суммами, а любой их реверс — положительной, поэтому итог по
+статье расходов суммирует только отрицательные строки своей категории. Крупные
+положительные строки вроде «VAT refund received» и «Payroll advance recovered»
+благодаря этому не попадают в выручку, и никому не нужно классифицировать их как
+реверсы.
 
-**Evidence is chosen by counterfactual.** The rules define the evidence
-transaction as the one whose reclassification, inclusion, exclusion or correction
-*determines* the verdict, and explicitly exclude the largest line and whichever
-row happened to tip a total over. So the test is literally that: undo one
-adjustment, recompute, see whether the status flips. A row qualifies only if a
-document said something specific about it, and only if it is the *only* such row
-that would flip the verdict — otherwise the limit is aggregate and the field
-stays null.
+**Доказательство выбирается контрфактически.** Правила определяют доказательную
+транзакцию как ту, чья переклассификация, включение, исключение или исправление
+*определяет* результат, и прямо исключают и самую крупную строку, и ту, что
+случайно вывела сумму за порог. Проверка выполняется буквально так: отменяем одну
+корректировку, пересчитываем, смотрим, меняется ли статус. Строка проходит, только
+если документ сказал о ней что-то конкретное и только если она — *единственная*
+такая строка, меняющая вердикт; иначе лимит агрегатный, и поле остаётся `null`.
 
-## Reproducibility
+## Воспроизводимость
 
-Determinism was measured on this endpoint rather than assumed
-(`scripts/determinism_check.py`, temperature=0, top_p=1, same prompt repeated):
+Детерминированность этой конечной точки была измерена, а не принята на веру
+(`scripts/determinism_check.py`, temperature=0, top_p=1, один и тот же промпт
+повторно):
 
-| Output shape | Reproducible? |
+| Форма ответа | Воспроизводимо? |
 |---|---|
-| Long free-form prose | **No** — 3 runs returned 553 / 264 / 450 characters |
-| Short typed JSON | **Yes** — byte-identical across 5 runs |
-| Vision reads, even typed | **No** — a table read differed 1 run in 4 |
+| Длинный свободный текст | **Нет** — 3 запуска дали 553 / 264 / 450 символов |
+| Короткий типизированный JSON | **Да** — побайтово идентично на 5 запусках |
+| Чтение изображений, даже типизированное | **Нет** — чтение таблицы разошлось в 1 запуске из 4 |
 
-Three consequences are built into the pipeline:
+Отсюда три следствия, заложенные в конвейер:
 
-1. **Every prompt returns JSON only.** No step asks the model for prose. An
-   earlier version transcribed whole pages and was reproducible only 3 runs in 4;
-   it was replaced by two short typed reads (identity, table).
-2. **Vision calls vote.** Each image is read three times and the answer the runs
-   agree on wins, comparing parsed JSON so that runs differing only in key order
-   still agree, and unparseable replies lose the vote.
-3. **Token budgets cover the model's reasoning, and empty replies are never
-   cached.** See below — this was the single largest source of silent errors.
+1. **Каждый промпт возвращает только JSON.** Ни один этап не просит у модели
+   связного текста. Более ранняя версия расшифровывала страницы целиком и была
+   воспроизводима лишь в 3 запусках из 4; её заменили два коротких
+   типизированных чтения (идентификация страницы, таблица).
+2. **Обращения к зрению голосуют.** Каждое изображение читается трижды,
+   побеждает ответ, на котором запуски сошлись; сравнивается разобранный JSON,
+   поэтому запуски, отличающиеся только порядком ключей, всё равно совпадают, а
+   неразбираемые ответы проигрывают голосование.
+3. **Бюджет токенов покрывает рассуждение модели, а пустые ответы никогда не
+   кэшируются.** См. ниже — это был крупнейший источник тихих ошибок.
 
-### The reasoning-token trap
+### Ловушка токенов рассуждения
 
-Kimi K3 is a reasoning model on this endpoint: it returns `reasoning_content`
-alongside `content`, and **the reasoning is charged against `max_tokens`**. A
-budget sized for the answer alone gets spent entirely on thinking, and the call
-returns `finish_reason="length"` with `content=''` — an empty string, not an
-error. A client that treats that as an answer concludes "this document contains
-no adjustments" and carries on.
+Kimi K3 на этой конечной точке — рассуждающая модель: она возвращает
+`reasoning_content` наряду с `content`, и **рассуждение списывается из
+`max_tokens`**. Бюджет, рассчитанный только на ответ, целиком уходит на
+размышление, и вызов возвращает `finish_reason="length"` при `content=''` —
+пустую строку, а не ошибку. Клиент, принимающий это за ответ, заключает, что «в
+документе нет корректировок», и идёт дальше.
 
-At `max_tokens=300`, 75 of the 200 documents failed to classify this way. It also
-produced empty vision reads (initially misdiagnosed as vision nondeterminism),
-reduced an entire EBITDA add-back schedule to "nothing found", and poisoned 125
-cache entries with empty strings that would have been replayed on every
-subsequent run.
+При `max_tokens=300` таким образом не классифицировались 75 документов из 200.
+Это же давало пустые чтения изображений (изначально ошибочно принятые за
+недетерминированность зрения), свело целую таблицу корректировок EBITDA к
+«ничего не найдено» и отравило 125 записей кэша пустыми строками, которые
+воспроизводились бы при каждом последующем запуске.
 
-The client therefore starts every call with a generous budget, **doubles it and
-retries** whenever content comes back empty — the amount of reasoning varies per
-document, so a fixed budget is a guess — and never writes an empty reply to the
-cache. Every structured reader additionally retries past an unparseable reply
-with the cache bypassed.
+Поэтому клиент начинает каждый вызов с запасом, **удваивает бюджет и повторяет**
+запрос, если содержимое вернулось пустым (объём рассуждения меняется от
+документа к документу, так что фиксированный бюджет — это угадывание), и никогда
+не записывает пустой ответ в кэш. Кроме того, каждый структурированный
+считыватель повторяет запрос после неразбираемого ответа в обход кэша.
 
-Escalation is hard-capped: at most `MAX_ATTEMPTS` (5) calls, each bounded by
-`MAX_TOKEN_CEILING` (32,768 tokens), so a document that provokes runaway
-reasoning costs a known, bounded amount rather than an open-ended one. When the
-cap is hit the call raises `LlmCallFailed`, carrying the label of what was being
-read; the caller degrades gracefully — document classification falls back to the
-structural rules, a vision run simply loses its vote — and the failure is printed
-to stderr, recorded on the client, and written into `build/trace.json` under
-`_llm_failures`. A run therefore never dies because of one document, and never
-hides that a document went unread.
+Эскалация жёстко ограничена: не более `MAX_ATTEMPTS` (5) вызовов, каждый в
+пределах `MAX_TOKEN_CEILING` (32 768 токенов), поэтому документ, вызывающий
+безудержное рассуждение, стоит известной ограниченной суммы, а не открытой.
+При достижении предела вызов поднимает `LlmCallFailed` с меткой того, что
+читалось; вызывающая сторона деградирует мягко — классификация документа
+откатывается к структурным правилам, а чтение изображения просто теряет свой
+голос, — и отказ печатается в stderr, фиксируется на клиенте и записывается в
+`build/trace.json` в поле `_llm_failures`. Таким образом запуск никогда не
+умирает из-за одного документа и никогда не скрывает, что документ остался
+непрочитанным.
 
-Responses are cached in `build/llm_cache/` keyed by the full request, so a rerun
-replays earlier work instead of re-sampling it. `--fresh` recomputes everything.
+Ответы кэшируются в `build/llm_cache/` по ключу полного запроса, поэтому
+повторный запуск воспроизводит прежнюю работу, а не сэмплирует заново.
+`--fresh` пересчитывает всё.
 
-## Accuracy on the public set
+## Точность на публичном наборе
 
-`scripts/score_submission.py` implements the published per-cell formula (status
-0.50, `actual` 0.30 decaying linearly to zero at 5% relative error, evidence 0.20
-riding `actual` where the key is null).
+`scripts/score_submission.py` реализует опубликованную формулу оценки ячейки
+(`status` — 0.50, `actual` — 0.30 с линейным убыванием до нуля при относительной
+погрешности 5%, `evidence` — 0.20, привязанные к точности `actual` там, где в
+ключе стоит `null`).
 
 ```
 OVERALL (unweighted): 35.000 / 36.0  (97.2%)
 ```
 
-* **36 / 36 `actual` values match the key exactly.**
-* **35 / 36 statuses correct.**
-* **9 / 9 required `evidence_txn_id` values correct.**
+* **36 из 36 значений `actual` в точности совпадают с ключом.**
+* **35 из 36 статусов верны.**
+* **9 из 9 обязательных значений `evidence_txn_id` верны.**
 
-A full run from an empty build directory takes about five minutes and roughly
-290 model calls. Three independent from-scratch runs produced byte-identical
-answers for all 36 cells.
+Полный запуск с пустого каталога сборки занимает около пяти минут и примерно 290
+обращений к модели. Три независимых запуска с нуля дали побайтово идентичные
+ответы по всем 36 ячейкам.
 
-The one miss is P4's 6.3, where the documents and the key disagree; the reasoning
-is recorded in `CLAUDE.md` (finding 16) along with why it is deliberately not
-"fixed" — every tolerance wide enough to reconcile it breaks a cell that is
-currently right.
+Единственное расхождение — пункт 6.3 сценария P4, где документы и ключ
+противоречат друг другу; рассуждение зафиксировано в `CLAUDE.md` (находка 16)
+вместе с обоснованием, почему оно намеренно не «исправлено»: любой допуск,
+достаточный для его согласования, ломает ячейку, которая сейчас верна.
 
-## Layout
+## Структура проекта
 
 ```
 covenant_agent/
-  config.py          paths and tunables; dataset location is an env var
-  llm.py             the only place model calls happen: decoding params, retries,
-                     cache, and 3-run consensus voting for vision
-  jsonio.py          tolerant parsing of model JSON
-  ingest.py          PDF text extraction + which pages need a vision read
-  vision.py          two short typed image reads: page identity, table
-  linking.py         document role + borrower, with the traps handled
-  metrics.py         the shared vocabulary of categories and quantities
-  extraction.py      covenant specs, KYC, auditor adjustments, group figures
-  classification.py  every transaction → one category
-  formula.py         restricted expression evaluator (no eval, no arithmetic by LLM)
-  compute.py         apply adjustments, build quantities, decide each covenant
-  evidence.py        counterfactual selection of the determining transaction
-  pipeline.py        stage orchestration
+  config.py          пути и настройки; расположение набора данных — переменная окружения
+  llm.py             единственное место обращений к модели: параметры декодирования,
+                     повторы, кэш и голосование по 3 запускам для зрения
+  jsonio.py          устойчивый разбор JSON от модели
+  ingest.py          извлечение текста из PDF + какие страницы требуют чтения изображения
+  vision.py          два коротких типизированных чтения изображения: страница, таблица
+  linking.py         роль документа + заёмщик, с обработкой ловушек
+  metrics.py         общий словарь категорий и величин
+  extraction.py      спецификации ковенантов, KYC, корректировки аудитора, данные Группы
+  classification.py  каждая транзакция → одна категория
+  formula.py         ограниченный интерпретатор выражений (без eval, без арифметики в LLM)
+  compute.py         применение корректировок, расчёт величин, решение по каждому ковенанту
+  evidence.py        контрфактический выбор определяющей транзакции
+  pipeline.py        оркестрация этапов
 scripts/
-  run_pipeline.py       entry point
-  score_submission.py   scores a submission against a ground-truth key
-  determinism_check.py  measures endpoint reproducibility by output shape
+  run_pipeline.py       точка входа
+  score_submission.py   оценивает submission по эталонному ключу
+  determinism_check.py  измеряет воспроизводимость конечной точки по форме ответа
 ```
 
-`build/trace.json` records, per cell, the formula used, the clause it was read
-from, every adjustment applied, the related parties identified, and why the
-evidence transaction was or was not selected — the reasoning behind each answer,
-in a form that can be checked against the source documents.
+`build/trace.json` фиксирует по каждой ячейке использованную формулу, пункт, из
+которого она прочитана, все применённые корректировки, выявленные связанные
+стороны и причину, по которой доказательная транзакция была выбрана или не
+выбрана, — рассуждение, стоящее за каждым ответом, в форме, которую можно
+сверить с исходными документами.
 
-**[`docs/reasoning_trace.md`](docs/reasoning_trace.md)** is a readable extract of
-that trace, covering one cell per covenant shape and each mechanism in the
-dataset that a naive pipeline gets wrong. It is generated by
-`scripts/make_trace_doc.py` from an actual run, so it cannot drift from what the
-pipeline did.
+**[`docs/reasoning_trace.md`](docs/reasoning_trace.md)** — читаемая выдержка из
+этой трассы, по одной ячейке на каждую форму ковенанта и на каждый механизм
+набора данных, на котором наивный конвейер ошибается. Файл генерируется
+`scripts/make_trace_doc.py` из фактического запуска, поэтому не может разойтись с
+тем, что конвейер действительно сделал.
 
-## Stated judgment calls
+## Зафиксированные суждения
 
-Two answers rest on a reading rather than on a calculation. Both are recorded
-here rather than left implicit in the output.
+Два ответа опираются на толкование, а не на расчёт. Оба зафиксированы здесь, а
+не оставлены неявными в результате.
 
-### Conditional obligations whose trigger cannot be established
+### Условные обязательства, срабатывание которых нельзя установить
 
-Several covenants are drafted as *"**Если** [leverage ratio] превышает 3.00x,
-**то** Заёмщик обязуется не допускать…"*, with a restating second sentence
-*"Пока [ratio] не превышает 3.00x, ограничение не применяется."* For some
-borrowers no document in the corpus discloses the debt figure the ratio needs --
-searched per borrower across their own document set and then corpus-wide by
-company name, including a search for a compliance certificate or auditor
-conclusion stating whether the condition was met. Nothing.
+Ряд ковенантов сформулирован как *«**Если** [коэффициент долговой нагрузки]
+превышает 3.00x, **то** Заёмщик обязуется не допускать…»* с повторяющим вторым
+предложением *«Пока [коэффициент] не превышает 3.00x, ограничение не
+применяется.»* Для части заёмщиков ни один документ корпуса не раскрывает
+величину долга, необходимую для этого коэффициента: поиск выполнялся по набору
+документов каждого заёмщика, затем по всему корпусу по названию компании, включая
+поиск справки о соблюдении или заключения аудитора о том, выполнено ли условие.
+Ничего.
 
-The pipeline therefore cannot evaluate the trigger, and treats the clause as not
-applying: `TOTAL_DEBT` is a document-sourced quantity that stays *absent* when
-undisclosed, the gate fails to evaluate, and the cell is answered COMPLIANT and
-flagged low-confidence. The metric itself is still computed and reported.
+Поэтому конвейер не может вычислить условие и считает пункт неприменимым:
+`TOTAL_DEBT` — величина, источником которой является документ, и она остаётся
+*отсутствующей*, если не раскрыта; условие не вычисляется, ячейка отвечается как
+COMPLIANT и помечается низкой уверенностью. Сам показатель при этом всё равно
+рассчитывается и указывается.
 
-Both readings were considered:
+Рассматривались оба толкования:
 
-* **Clause does not apply (adopted).** The obligation is conditional -- it only
-  arises if the ratio exceeds the trigger -- so the trigger is a condition
-  precedent, and the party asserting the obligation applies would have to
-  establish it. `CASE.ru.md` §3 ("Что такое `actual`") is explicit that the
-  dataset contains covenants which "применяются только при срабатывании
-  условия", and that for these `actual` "может быть выше лимита при статусе
-  `COMPLIANT`" -- exactly this shape.
-* **Base limit stands (rejected).** Under the usual convention a party invoking
-  an *exception* must establish it, which would make an unproven carve-out fall
-  away and leave the limit in force. That convention fits a prohibition plus
-  proviso; it fits less well here, where there is no standing prohibition until
-  the ratio is exceeded.
+* **Пункт не применяется (принято).** Обязательство условное — оно возникает,
+  только если коэффициент превысил порог, — то есть срабатывание является
+  отлагательным условием, и установить его должна сторона, утверждающая, что
+  обязательство действует. `CASE.ru.md` §3 («Что такое `actual`») прямо
+  указывает, что в наборе есть ковенанты, которые «применяются только при
+  срабатывании условия», и что для них `actual` «может быть выше лимита при
+  статусе `COMPLIANT`» — ровно эта конструкция.
+* **Базовый лимит сохраняется (отклонено).** По общему правилу сторона,
+  ссылающаяся на *исключение*, должна его обосновать, а значит недоказанная
+  оговорка отпадала бы и лимит оставался бы в силе. Это правило подходит для
+  запрета с оговоркой; здесь оно подходит хуже, поскольку до превышения
+  коэффициента никакого действующего запрета нет.
 
-The reported `actual` is identical under either reading, so only `status` turns
-on this.
+Указанное значение `actual` одинаково при обоих толкованиях, поэтому от него
+зависит только `status`.
 
-### A known-wrong cell, left as-is
+### Заведомо неверная ячейка, оставленная как есть
 
-One cell in the private-set answer is wrong and is documented rather than
-patched. A "permitted debt basket" covenant limits the **principal drawn** and
-says explicitly that it counts borrowings "как отражённые в бухгалтерской книге,
-так и раскрытые иным образом (включая любой овердрафт)". The correct figure is
-the ledger's drawdowns plus a disclosed overdraft facility; the pipeline reports
-a different quantity.
+Одна ячейка в ответе по приватному набору неверна и задокументирована, а не
+исправлена. Ковенант «общей разрешённой долговой корзины» ограничивает **сумму
+привлечённого основного долга** и прямо указывает, что учитываются заимствования
+«как отражённые в бухгалтерской книге, так и раскрытые иным образом (включая
+любой овердрафт)». Верная величина — выборки по реестру плюс раскрытый овердрафт;
+конвейер указывает другую величину.
 
-Root cause: `quantities()` builds the disclosed-obligations map over expense
-categories only, so an off-ledger disclosure belonging to an *inflow* category
-is dropped. The fix is small, but it changes the quantity catalogue, which
-invalidates the covenant-extraction cache and re-reads every borrower's Article
-6 -- and those re-reads are not perfectly stable. Re-running to fix one cell
-risked disturbing several that had been verified by hand, so close to the
-deadline the trade was judged not worth taking. Recorded here so the defect is
-visible rather than silent.
+Первопричина: `quantities()` строит карту раскрытых обязательств только по
+категориям расходов, поэтому внебалансовое раскрытие, относящееся к категории
+*поступлений*, теряется. Исправление невелико, но оно меняет каталог величин, что
+обесценивает кэш извлечения ковенантов и приводит к повторному чтению статьи 6 у
+всех заёмщиков, а эти повторные чтения не вполне устойчивы. Перезапуск ради
+одной ячейки грозил задеть несколько других, уже проверенных вручную, поэтому
+так близко к дедлайну размен был признан невыгодным. Зафиксировано здесь, чтобы
+дефект был виден, а не скрыт.
 
-## When something goes wrong
+## Что происходит при сбое
 
-Failure is treated as a reporting problem, not an exception to be swallowed.
+Сбой рассматривается как задача отчётности, а не как исключение, которое надо
+проглотить.
 
-A call that exhausts its retry budget raises `LlmCallFailed`, and the caller
-degrades: document classification falls back to the structural rules, a vision
-run loses its vote, a fact reader returns nothing. If a covenant still cannot be
-computed, the cell is **filled with a best-effort value rather than left null** —
-an unscoreable cell is worth exactly zero under the rules, so null forfeits the
-half-point a coin flip wins half the time, plus anything `actual` might have
-earned. Where the metric computed but the comparison could not be made, the
-computed value is kept.
+Вызов, исчерпавший бюджет повторов, поднимает `LlmCallFailed`, а вызывающая
+сторона деградирует: классификация документа откатывается к структурным
+правилам, чтение изображения теряет голос, считыватель фактов возвращает пустоту.
+Если ковенант всё равно не удаётся вычислить, ячейка **заполняется наилучшим
+доступным значением, а не остаётся пустой**: неоцениваемая ячейка по правилам
+стоит ровно ноль, поэтому `null` отдаёт и те пол-балла, которые подбрасывание
+монеты выигрывает в половине случаев, и всё, что мог бы заработать `actual`. Если
+показатель вычислен, но сравнение выполнить не удалось, вычисленное значение
+сохраняется.
 
-Everything degraded is named at the end of the run and flagged in the trace:
+Всё, что деградировало, перечисляется в конце запуска и помечается в трассе:
 
 ```
 5 cell(s) could not be computed and hold best-effort
@@ -295,6 +322,6 @@ Everything degraded is named at the end of the run and flagged in the trace:
   they are filled, not null, and flagged low_confidence in the trace
 ```
 
-One unreadable document, or one borrower whose figures cannot be assembled,
-therefore costs those cells and nothing else — it neither aborts the run nor
-passes silently.
+Один нечитаемый документ или один заёмщик, показатели которого не удаётся
+собрать, стоят поэтому только своих ячеек и ничего сверх того: запуск не
+прерывается и сбой не проходит незамеченным.
