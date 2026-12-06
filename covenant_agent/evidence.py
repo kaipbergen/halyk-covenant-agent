@@ -112,8 +112,14 @@ def _document_touched(state: Adjusted) -> set[str]:
     because the KYC dossier names its counterparty, not because of how the
     payment was described -- which is exactly what the agreements say.
     """
+    # A declined (or inconclusive) reclassification's note names its subject
+    # transaction too -- e.g. "TXN-...: not applied - reclassification to X
+    # was considered and declined" -- but nothing was actually done to that
+    # row, so it must not count as touched just because the regex scan below
+    # would otherwise match its id.
     touched = set(state.reclassified) | set(state.excluded)
-    touched.update(re.findall(r"TXN-[A-Za-z0-9]+-\d+", " ".join(state.notes)))
+    acted_notes = " ".join(n for n in state.notes if "not applied" not in n)
+    touched.update(re.findall(r"TXN-[A-Za-z0-9]+-\d+", acted_notes))
     for txn in state.transactions:
         counterparty = normalise_entity(txn.counterparty)
         if counterparty in state.related_parties or counterparty in state.unrestricted_subsidiaries:
