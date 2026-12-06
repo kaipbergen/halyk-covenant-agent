@@ -91,7 +91,10 @@ def _eval(node: ast.AST, values: dict[str, float]) -> float:
             raise FormulaError(f"non-numeric constant {node.value!r}")
         return float(node.value)
     if isinstance(node, ast.Name):
-        return float(values[node.id])
+        value = values[node.id]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise FormulaError(f"non-numeric value for {node.id!r}: {value!r}")
+        return float(value)
     if isinstance(node, ast.UnaryOp):
         operand = _eval(node.operand, values)
         return -operand if isinstance(node.op, ast.USub) else operand
