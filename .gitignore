@@ -20,7 +20,13 @@ agentic-bank-*/
 !agentic-bank-public/
 !agentic-bank-public/**
 
-# Per-run outputs for datasets other than the public one.
+# Per-run outputs. submission.json is scripts/run_pipeline.py's generated
+# artifact for the public set -- regenerate it with that script rather than
+# trusting a committed copy, which goes stale the moment the pipeline logic
+# changes (one such stale copy, from an unrelated evaluation-set run whose
+# scenario ids didn't even match this repo's public ground_truth.json, was
+# removed from version control for exactly that reason).
+submission.json
 submission_hidden.json
 
 # Local Claude Code settings (machine-specific, not shared)
