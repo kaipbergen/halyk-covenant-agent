@@ -40,6 +40,7 @@ def main() -> int:
 
     from covenant_agent.config import BUILD_DIR, DATA_DIR, GROUND_TRUTH, SUBMISSION_TEMPLATE
     from covenant_agent.jsonio import read_json
+    from covenant_agent.ledger import load_ledger
     from covenant_agent.pipeline import run
     from scripts.validate_submission import validate_submission
 
@@ -66,7 +67,8 @@ def main() -> int:
     else:
         print("every cell has a status and a numeric actual")
 
-    shape_problems = validate_submission(submission, read_json(SUBMISSION_TEMPLATE))
+    known_txn_ids = {txn.txn_id for txn in load_ledger()}
+    shape_problems = validate_submission(submission, read_json(SUBMISSION_TEMPLATE), known_txn_ids)
     if shape_problems:
         print(f"\nSHAPE PROBLEMS ({len(shape_problems)}) -- submission.json does not match "
               f"submission_template.json's keys exactly:")

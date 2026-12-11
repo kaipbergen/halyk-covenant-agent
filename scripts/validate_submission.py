@@ -11,7 +11,11 @@ with no partial credit, so a shape bug is worse than almost any logic bug.
 
 This checks structure only -- it has no opinion on whether a value is
 *correct*, only on whether the submission is shaped the way the grader
-expects. Score with score_submission.py (against a known key) separately.
+expects (plus one step beyond shape: that a non-null evidence_txn_id names a
+transaction that actually exists in that scenario's ledger rows, which a
+format- and prefix-only check cannot catch -- see the known_txn_ids
+docstring below). Score with score_submission.py (against a known key)
+separately.
 
 Usage:
     python scripts/validate_submission.py submission.json
@@ -22,14 +26,28 @@ from __future__ import annotations
 import json
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 TXN_ID_RE = re.compile(r"^TXN-[A-Za-z0-9]+-\d+$")
 VALID_STATUSES = {"COMPLIANT", "BREACH"}
 TOP_LEVEL_STRING_FIELDS = ("team", "contact_email", "model")
 
 
-def validate_submission(submission: dict, template: dict) -> list[str]:
-    """Return a list of problems; empty means the submission is well-formed."""
+def validate_submission(
+    submission: dict, template: dict, known_txn_ids: set[str] | None = None
+) -> list[str]:
+    """Return a list of problems; empty means the submission is well-formed.
+
+    *known_txn_ids*, if given, is every ``txn_id`` the ledger actually
+    contains. A malformed or wrong-scenario evidence_txn_id is caught without
+    it, but a well-formed id for the right scenario that simply does not
+    exist -- a transposed digit, an off-by-one in the sequence, a plausible
+    id the model invented rather than copied -- looks fine to those checks
+    and would otherwise reach the grader unnoticed. Passing it on is what
+    makes that class of mistake visible here instead.
+    """
     problems: list[str] = []
 
     if not isinstance(submission, dict):
@@ -75,12 +93,14 @@ def validate_submission(submission: dict, template: dict) -> list[str]:
 
         for cid in expected_cells:
             if cid in scenario:
-                problems.extend(_validate_cell(sid, cid, scenario[cid]))
+                problems.extend(_validate_cell(sid, cid, scenario[cid], known_txn_ids))
 
     return problems
 
 
-def _validate_cell(scenario_id: str, covenant_id: str, cell: object) -> list[str]:
+def _validate_cell(
+    scenario_id: str, covenant_id: str, cell: object, known_txn_ids: set[str] | None = None
+) -> list[str]:
     label = f"{scenario_id}.{covenant_id}"
     problems: list[str] = []
 
@@ -114,6 +134,10 @@ def _validate_cell(scenario_id: str, covenant_id: str, cell: object) -> list[str
             problems.append(
                 f"{label}: evidence_txn_id {evidence!r} does not belong to scenario {scenario_id}"
             )
+        elif known_txn_ids is not None and evidence not in known_txn_ids:
+            problems.append(
+                f"{label}: evidence_txn_id {evidence!r} does not exist in the ledger"
+            )
 
     return problems
 
@@ -131,7 +155,16 @@ def main() -> None:
     submission = json.load(open(submission_path, encoding="utf-8"))
     template = json.load(open(template_path, encoding="utf-8"))
 
-    problems = validate_submission(submission, template)
+    known_txn_ids: set[str] | None
+    try:
+        from covenant_agent.ledger import load_ledger
+
+        known_txn_ids = {txn.txn_id for txn in load_ledger()}
+    except (ImportError, FileNotFoundError, OSError) as exc:
+        print(f"note: ledger unavailable, skipping evidence_txn_id existence check ({exc})")
+        known_txn_ids = None
+
+    problems = validate_submission(submission, template, known_txn_ids)
     if not problems:
         print(f"OK: {submission_path} matches {template_path}'s shape exactly.")
         return

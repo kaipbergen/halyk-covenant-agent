@@ -155,3 +155,45 @@ class TestCellContents:
         sub = _valid_submission()
         sub["answers"]["P1"]["6.1"]["evidence_txn_id"] = None
         assert validate_submission(sub, TEMPLATE) == []
+
+
+class TestEvidenceAgainstTheLedger:
+    """known_txn_ids catches a class of mistake the format/prefix checks can't:
+    a well-formed id for the right scenario that simply does not exist (a
+    transposed digit, an off-by-one sequence number, a plausible id the model
+    invented rather than copied from a document).
+    """
+
+    def test_evidence_txn_id_not_in_the_ledger_is_reported(self):
+        sub = _valid_submission()
+        sub["answers"]["P1"]["6.1"]["evidence_txn_id"] = "TXN-P1-9999"
+        problems = validate_submission(sub, TEMPLATE, known_txn_ids={"TXN-P1-0001"})
+        assert any("does not exist in the ledger" in p for p in problems)
+
+    def test_evidence_txn_id_present_in_the_ledger_is_not_reported(self):
+        sub = _valid_submission()
+        sub["answers"]["P1"]["6.1"]["evidence_txn_id"] = "TXN-P1-0001"
+        # B1's own cell already carries "TXN-B1-0007" (see _valid_submission);
+        # both must be in the known set or that cell would fail independently.
+        problems = validate_submission(
+            sub, TEMPLATE, known_txn_ids={"TXN-P1-0001", "TXN-B1-0007"}
+        )
+        assert not any("does not exist in the ledger" in p for p in problems)
+
+    def test_wrong_scenario_is_reported_before_the_ledger_check_even_runs(self):
+        # TXN-B1-0007 could easily be a genuine ledger id -- just not P1's.
+        # The scenario-prefix mismatch must win over a ledger lookup that
+        # would otherwise find it and call it fine.
+        sub = _valid_submission()
+        sub["answers"]["P1"]["6.1"]["evidence_txn_id"] = "TXN-B1-0007"
+        problems = validate_submission(sub, TEMPLATE, known_txn_ids={"TXN-B1-0007"})
+        assert any("does not belong to scenario P1" in p for p in problems)
+        assert not any("does not exist in the ledger" in p for p in problems)
+
+    def test_known_txn_ids_omitted_skips_the_ledger_check(self):
+        # Back-compat: callers that don't have a ledger handy (or the
+        # existing test suite above, which predates this check) still get
+        # the format/prefix checks with no false positive from a missing set.
+        sub = _valid_submission()
+        sub["answers"]["P1"]["6.1"]["evidence_txn_id"] = "TXN-P1-9999"
+        assert validate_submission(sub, TEMPLATE) == []
