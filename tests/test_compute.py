@@ -268,6 +268,130 @@ class TestRelatedPartyThreshold:
         assert "aral capital" not in state.related_parties
 
 
+class TestUnrestrictedSubsidiaries:
+    """P9's 6.1 needs exactly this quantity: transfers to unrestricted subs /
+    total CapEx (DEVLOG finding 14a). The subsidiary threshold and its
+    direction (``subsidiary_unrestricted_below``) had no coverage at all, so a
+    sign flip here would silently swap numerator terms with no test to catch
+    it.
+    """
+
+    def test_below_threshold_subsidiary_is_unrestricted_by_default(self, ledger_of):
+        pairs = (
+            make_txn(
+                "TXN-P1-0001",
+                -418204.37,
+                category="asset_transfer_to_subsidiary",
+                counterparty="Minor Logistics Sub",
+            ),
+        )
+        categories = ledger_of(*pairs)
+        facts = {
+            "kyc": {
+                "subsidiary_threshold_percent": 50.0,
+                "subsidiaries": [{"name": "Minor Logistics Sub", "percent": 20.0}],
+            }
+        }
+        state = apply_adjustments("P1", facts, categories)
+        assert "minor logistics sub" in state.unrestricted_subsidiaries
+
+    def test_at_or_above_threshold_subsidiary_is_restricted_by_default(self, ledger_of):
+        pairs = (
+            make_txn(
+                "TXN-P1-0001",
+                -418204.37,
+                category="asset_transfer_to_subsidiary",
+                counterparty="Core Operating Sub",
+            ),
+        )
+        categories = ledger_of(*pairs)
+        facts = {
+            "kyc": {
+                "subsidiary_threshold_percent": 50.0,
+                "subsidiaries": [{"name": "Core Operating Sub", "percent": 50.0}],
+            }
+        }
+        state = apply_adjustments("P1", facts, categories)
+        assert "core operating sub" not in state.unrestricted_subsidiaries
+
+    def test_direction_can_be_inverted_to_above_is_unrestricted(self, ledger_of):
+        pairs = (
+            make_txn(
+                "TXN-P1-0001",
+                -418204.37,
+                category="asset_transfer_to_subsidiary",
+                counterparty="Majority Owned Sub",
+            ),
+        )
+        categories = ledger_of(*pairs)
+        facts = {
+            "kyc": {
+                "subsidiary_threshold_percent": 50.0,
+                "subsidiary_unrestricted_below": False,
+                "subsidiaries": [{"name": "Majority Owned Sub", "percent": 80.0}],
+            }
+        }
+        state = apply_adjustments("P1", facts, categories)
+        assert "majority owned sub" in state.unrestricted_subsidiaries
+
+    def test_only_unrestricted_transfers_count_toward_the_quantity(self, ledger_of):
+        pairs = (
+            make_txn(
+                "TXN-P1-0001",
+                -418204.37,
+                category="asset_transfer_to_subsidiary",
+                counterparty="Minor Logistics Sub",
+            ),
+            make_txn(
+                "TXN-P1-0002",
+                -720323.01,
+                category="asset_transfer_to_subsidiary",
+                counterparty="Core Operating Sub",
+            ),
+        )
+        categories = ledger_of(*pairs)
+        facts = {
+            "kyc": {
+                "subsidiary_threshold_percent": 50.0,
+                "subsidiaries": [
+                    {"name": "Minor Logistics Sub", "percent": 20.0},
+                    {"name": "Core Operating Sub", "percent": 50.0},
+                ],
+            }
+        }
+        state = apply_adjustments("P1", facts, categories)
+        values = quantities(state, facts)
+        assert values["ASSET_TRANSFERS_TO_UNRESTRICTED_SUBSIDIARIES"] == 418204.37
+        assert values["CAPEX"] == 418204.37 + 720323.01
+
+
+class TestQuarterlyRevenue:
+    def test_revenue_bucketed_by_transaction_quarter(self, ledger_of):
+        pairs = (
+            make_txn("TXN-P1-0001", 1000.0, category="revenue", date="2025-02-10"),  # Q1
+            make_txn("TXN-P1-0002", 2000.0, category="revenue", date="2025-05-20"),  # Q2
+            make_txn("TXN-P1-0003", 3000.0, category="revenue", date="2025-08-01"),  # Q3
+            make_txn("TXN-P1-0004", 4000.0, category="revenue", date="2025-11-30"),  # Q4
+        )
+        categories = ledger_of(*pairs)
+        state = apply_adjustments("P1", {}, categories)
+        values = quantities(state, {})
+        assert values["REVENUE_Q1"] == 1000.0
+        assert values["REVENUE_Q2"] == 2000.0
+        assert values["REVENUE_Q3"] == 3000.0
+        assert values["REVENUE_Q4"] == 4000.0
+
+    def test_malformed_date_falls_into_no_quarter_rather_than_raising(self, ledger_of):
+        pairs = (make_txn("TXN-P1-0001", 1000.0, category="revenue", date="not-a-date"),)
+        categories = ledger_of(*pairs)
+        state = apply_adjustments("P1", {}, categories)
+        values = quantities(state, {})
+        assert values["REVENUE_Q1"] == 0.0
+        assert values["REVENUE_Q2"] == 0.0
+        assert values["REVENUE_Q3"] == 0.0
+        assert values["REVENUE_Q4"] == 0.0
+
+
 class TestEvaluateCovenant:
     def test_max_direction_breach(self):
         spec = {"metric": "A / B", "direction": "max", "threshold": 1.5}
