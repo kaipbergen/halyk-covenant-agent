@@ -1,5 +1,67 @@
 # Devlog
 
+## 2026-12-11
+
+Worked through the two open items left by 2026-12-09, plus one more test gap
+found while reviewing `compute.py` and `evidence.py` end to end:
+
+1. Added `tests/test_classify_one.py` for `linking._classify_one`'s
+   structural override rules — the last open item from 2026-12-09.
+   `COVENANT_ARTICLE_RE`, `SUPERSEDED_MARKERS`, `TXN_REFERENCE_RE`, and the
+   found-accounts-vs-model-account priority logic all outrank the model's
+   own verdict, specifically because the model gets them wrong on this
+   corpus. Covered with a stub client (no network): the covenant-article
+   regex promoting a "decoy" verdict, the superseded-banner window being
+   scoped to the document's opening (so a carve-out clause deep in a
+   governing agreement isn't mistaken for a supersession notice), all four
+   branches of the account-disambiguation priority, and a failed/unparseable
+   model call still letting the structural rules run.
+2. Found and closed two more untested pure-logic paths in `compute.py`
+   while re-reading it for the above: the KYC `subsidiary_threshold_percent`
+   / `subsidiary_unrestricted_below` logic behind
+   `ASSET_TRANSFERS_TO_UNRESTRICTED_SUBSIDIARIES` (the quantity P9's own 6.1
+   needs — DEVLOG finding 14a), and the `REVENUE_Q1..Q4` / `_quarter()` date
+   parsing used by revenue-floor covenants. Neither had a single test.
+3. `evidence.find_evidence()` tries four adjustment kinds in turn
+   (`reclassifications`, `period_exclusions`, `amount_corrections`,
+   `fx_settlements`) looking for the one whose removal flips a verdict, but
+   only the first kind had a test — added the other three, plus a direct
+   test of `_resolve_txn_id`'s category-diff fallback for a reclassification
+   disclosed by counterparty + amount rather than by `txn_id`.
+
+Also turned the 2026-12-09 "speculative" idea into a real check rather than
+leaving it on the list again: `scripts/validate_submission.py` now takes an
+optional `known_txn_ids` set and, when given, requires a non-null
+`evidence_txn_id` to actually exist in the ledger, not just match the right
+scenario's id shape. It was marked "worth it only if a real instance ever
+turns up", but the ledger is already loaded by `run_pipeline.py` and present
+in both datasets, so there was no reason to wait for an incident — wired
+into both the CLI and `run_pipeline.py`'s end-of-run report, verified by
+hand against the public `ground_truth.json` (clean as-is; flags immediately
+when one evidence id is corrupted). Also documented `validate_submission.py`
+in the README's project-structure section, where it was missing entirely
+despite being load-bearing for the assembly step CLAUDE.md describes.
+
+Still true, unchanged from last session: no `MODAL_API_KEY` this session,
+so none of this touched the model-calling stages or re-ran the pipeline
+against the public set. Test suite is 133 cases (was 119), still zero
+network/API/model calls.
+
+Ideas for next time:
+- Same as 2026-12-09's top item, now the actual priority: get a
+  `MODAL_API_KEY` into the environment well before 9 Aug and do one full
+  `scripts/run_pipeline.py` + `scripts/score_submission.py` pass against the
+  public set. Several sessions of fixes (formula bool-coercion, declined-
+  reclassification evidence, the subsidiary-threshold and FX-settlement
+  paths just covered here) have accumulated with no live run to confirm
+  they compose correctly end to end.
+- `extraction.py` and `classification.py` are the two remaining modules with
+  no dedicated test file; both call the model directly rather than being
+  pure logic, so a test would need the same stub-client pattern
+  `test_classify_one.py` used this session — worth it only for any pure
+  pre/post-processing they do around the model call, not for the call
+  itself.
+
 ## 2026-12-09
 
 Worked through the three "ideas for next time" left by 2026-12-06, in order:

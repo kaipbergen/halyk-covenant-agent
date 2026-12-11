@@ -224,9 +224,11 @@ covenant_agent/
   evidence.py        контрфактический выбор определяющей транзакции
   pipeline.py        оркестрация этапов
 scripts/
-  run_pipeline.py       точка входа
-  score_submission.py   оценивает submission по эталонному ключу
-  determinism_check.py  измеряет воспроизводимость конечной точки по форме ответа
+  run_pipeline.py        точка входа
+  validate_submission.py проверяет форму submission.json (ключи, типы) и, если
+                         леджер доступен, что каждый evidence_txn_id существует
+  score_submission.py    оценивает submission по эталонному ключу
+  determinism_check.py   измеряет воспроизводимость конечной точки по форме ответа
 ```
 
 `build/trace.json` фиксирует по каждой ячейке использованную формулу, пункт, из
