@@ -102,6 +102,94 @@ class TestAggregateVsSingleTransaction:
         assert "alone determines" in explanation
 
 
+class TestOtherAdjustmentKindsAsEvidence:
+    """find_evidence tries reclassifications, period_exclusions,
+    amount_corrections and fx_settlements in turn -- only the first kind had
+    a test. These cover the other three, including the txn_id-less
+    reclassification that ``_resolve_txn_id`` must resolve by diffing
+    categories rather than reading an id straight off the finding.
+    """
+
+    def test_period_exclusion_that_flips_status_is_the_evidence(self, ledger_of):
+        pairs = (
+            make_txn("TXN-P1-0001", 1000.0, category="revenue"),
+            make_txn("TXN-P1-0002", -300.0, category="operating_expenses"),
+        )
+        facts = {"adjustments": {"period_exclusions": [{"txn_id": "TXN-P1-0002"}]}}
+        # Excluded: EBITDA = 1000 - 0 = 1000 (compliant). Without the
+        # exclusion the row counts again: 1000 - 300 = 700 (breach).
+        spec = {"metric": "EBITDA", "direction": "min", "threshold": 900.0}
+        categories, state, status = _run(ledger_of, pairs, facts, spec)
+        assert status == "COMPLIANT"
+        txn_id, explanation = find_evidence("P1", spec, facts, categories, state, status)
+        assert txn_id == "TXN-P1-0002"
+        assert "period_exclusion" in explanation
+
+    def test_amount_correction_that_flips_status_is_the_evidence(self, ledger_of):
+        pairs = (
+            make_txn("TXN-P1-0001", 1000.0, category="revenue"),
+            make_txn("TXN-P1-0002", None, category="operating_expenses"),  # blank in the dump
+        )
+        facts = {
+            "adjustments": {
+                "amount_corrections": [{"txn_id": "TXN-P1-0002", "amount": 300.0, "is_expense": True}]
+            }
+        }
+        # Corrected: EBITDA = 1000 - 300 = 700 (breach). Without the
+        # correction the row stays amount=None, contributing nothing: 1000
+        # (compliant).
+        spec = {"metric": "EBITDA", "direction": "min", "threshold": 800.0}
+        categories, state, status = _run(ledger_of, pairs, facts, spec)
+        assert status == "BREACH"
+        txn_id, explanation = find_evidence("P1", spec, facts, categories, state, status)
+        assert txn_id == "TXN-P1-0002"
+        assert "amount_correction" in explanation
+
+    def test_fx_settlement_that_flips_status_is_the_evidence(self, ledger_of):
+        pairs = (
+            make_txn("TXN-P1-0001", 1000.0, category="revenue"),
+            make_txn("TXN-P1-0002", -300.0, category="operating_expenses", currency="EUR"),
+        )
+        facts = {"adjustments": {"fx_settlements": [{"txn_id": "TXN-P1-0002", "usd_amount": 500.0}]}}
+        # Converted: EBITDA = 1000 - 500 = 500 (breach). Without the
+        # settlement the row keeps its raw EUR-denominated magnitude, 300:
+        # 1000 - 300 = 700 (compliant).
+        spec = {"metric": "EBITDA", "direction": "min", "threshold": 600.0}
+        categories, state, status = _run(ledger_of, pairs, facts, spec)
+        assert status == "BREACH"
+        txn_id, explanation = find_evidence("P1", spec, facts, categories, state, status)
+        assert txn_id == "TXN-P1-0002"
+        assert "fx_settlement" in explanation
+
+    def test_reclassification_without_a_txn_id_is_resolved_by_category_diff(self, ledger_of):
+        pairs = (
+            make_txn("TXN-P1-0001", 1000.0, category="revenue"),
+            make_txn(
+                "TXN-P1-0002", -300.0, category="operating_expenses", counterparty="Vendor X"
+            ),
+        )
+        # Disclosed by counterparty + amount only, as some findings are --
+        # _resolve_txn_id has no id to read off and must diff categories
+        # against the counterfactual to find which row changed.
+        facts = {
+            "adjustments": {
+                "reclassifications": [
+                    {
+                        "counterparty": "Vendor X",
+                        "amount": 300.0,
+                        "applied": True,
+                        "to_category": "insurance_premiums",
+                    }
+                ]
+            }
+        }
+        spec = {"metric": "EBITDA", "direction": "min", "threshold": 900.0}
+        categories, state, status = _run(ledger_of, pairs, facts, spec)
+        assert status == "COMPLIANT"  # reclassified out of opex: 1000 - 0 = 1000
+        txn_id, explanation = find_evidence("P1", spec, facts, categories, state, status)
+        assert txn_id == "TXN-P1-0002"
+
+
 class TestNoStatusComputed:
     def test_none_status_short_circuits(self, ledger_of):
         pairs = (make_txn("TXN-P1-0001", -1.0, category="operating_expenses"),)
