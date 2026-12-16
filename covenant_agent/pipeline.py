@@ -50,7 +50,8 @@ def _best_effort_cell(spec: dict, actual: float | None) -> dict:
     """
     if actual is None:
         threshold = spec.get("threshold")
-        actual = float(threshold) if isinstance(threshold, (int, float)) else 0.0
+        is_number = isinstance(threshold, (int, float)) and not isinstance(threshold, bool)
+        actual = float(threshold) if is_number else 0.0
     return {"status": "COMPLIANT", "actual": round(abs(float(actual)), 2), "evidence_txn_id": None}
 
 
