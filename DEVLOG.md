@@ -1,5 +1,63 @@
 # Devlog
 
+## 2026-12-16
+
+Closed both items left open on 2026-12-11's list -- classification.py and
+extraction.py were the two remaining pipeline modules with no dedicated test
+file, both deferred because they call the model directly:
+
+1. `tests/test_classification.py`: `_category_menu`/`_render`'s pure
+   formatting, and `_classify_batch`'s full retry matrix -- first-attempt
+   success, multi-attempt completion, an unrecognised category discarded, a
+   stray txn_id from another batch ignored, exhausted retries falling back to
+   `"other"`, a `RuntimeError` retried rather than raised, and the
+   cache-only-on-first-attempt rule. `classify_ledger`'s scenario filter and
+   empty-batch short-circuit too.
+2. `tests/test_extraction.py`: `_covenant_article`/`_covenant_supplement`/
+   `_strip_page_markers`'s text slicing, `_ask`'s retry-then-empty-dict
+   contract, `read_covenants`'s unknown-quantity flagging against the formula
+   catalogue, `_warn_if_transactions_missed`'s cited-but-uncaptured-txn-id
+   detection, and `read_group_figures`'s PP&E-rollforward/debt-sum/EBITDA
+   derivation -- the rollforward case is pinned to the exact worked example
+   in CLAUDE.md #12 (closing 154,050,122.81 / opening 148,028,989.69 /
+   depreciation 15,826,229.43 -> group capex 21,847,362.55).
+
+While reading `pipeline.py` to see what the rest of the model-calling stages
+still lacked, found that `pipeline.py` itself had no test file either --
+`_best_effort_cell`, the fallback-cell generator used when a covenant
+couldn't be evaluated, is pure logic with real behavior worth pinning down.
+Writing `tests/test_pipeline.py` turned up a real instance of the project's
+most-repeated bug class: its numeric check on the covenant's `threshold`,
+`isinstance(threshold, (int, float))`, missed that `bool` is a subclass of
+`int`, so a `True`/`False` threshold (a malformed-but-JSON-valid model reply)
+would be silently coerced to 1.0/0.0 instead of falling back to the intended
+0.0 "nothing usable" default. `formula.py` and `validate_submission.py`
+already guard against exactly this (DEVLOG 2026-12-06); `pipeline.py` was
+just missing the same `and not isinstance(threshold, bool)` check. Fixed
+with a regression test that reproduces the bug before the fix.
+
+Also updated the README's "Тесты" section, which still described the suite
+as only covering `formula.py`/`ledger.py`/`compute.py`/`evidence.py` --
+stale even before today's additions, since `linking.py`'s structural rules
+and the scoring/validation scripts already had dedicated test files from
+earlier sessions. It now names every module the suite actually reaches.
+
+No `MODAL_API_KEY` this session either, so still no live run against the
+public set -- that remains the top item below, now five sessions running.
+Test suite: 184 cases (was 133 at the start of today, zero network/API/model
+calls throughout).
+
+Ideas for next time:
+- Still the top priority: get a `MODAL_API_KEY` into the environment and run
+  `scripts/run_pipeline.py` + `scripts/score_submission.py` against the
+  public set at least once. A growing amount of pure-logic coverage is no
+  substitute for confirming the stages compose correctly end to end.
+- The modules now with no dedicated test file: `ingest.py` and `vision.py`
+  (both need real PDF fixtures -- pymupdf can generate a tiny one in-test
+  without touching the network, so this is tractable, just not started),
+  and `llm.py`/`metrics.py`/`config.py`/`jsonio.py` (thin enough that a
+  dedicated file may not be worth it on their own).
+
 ## 2026-12-11
 
 Worked through the two open items left by 2026-12-09, plus one more test gap
