@@ -285,3 +285,28 @@ class TestReadGroupFigures:
         result = read_group_figures(client, [_doc(role="group_report")])
 
         assert "group_ebitda" not in result
+
+    def test_a_boolean_stated_capex_is_treated_as_missing_not_coerced_to_1_or_0(
+        self, tmp_path, monkeypatch
+    ):
+        # bool is a subclass of int, so a malformed-but-JSON-valid
+        # "group_capex_stated": true must not silently become group_capex=1.0
+        # -- same bug class as formula.py's and pipeline.py's threshold
+        # coercion (DEVLOG 2026-12-16), this time in the group-figures reader.
+        # A complete rollforward is present too, so the correct behaviour is to
+        # fall through to it rather than leave group_capex unset.
+        _write_text(tmp_path, monkeypatch, "doc1", "consolidated report")
+        client = StubClient(
+            [
+                {
+                    "group_capex_stated": True,
+                    "ppe_opening": 148028989.69,
+                    "ppe_closing": 154050122.81,
+                    "depreciation": 15826229.43,
+                }
+            ]
+        )
+
+        result = read_group_figures(client, [_doc(role="group_report")])
+
+        assert result["group_capex"] == pytest.approx(21847362.55, abs=0.01)

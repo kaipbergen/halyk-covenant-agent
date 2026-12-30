@@ -335,7 +335,9 @@ def read_group_figures(client: KimiClient, docs: list[LinkedDoc]) -> dict:
     payload = _ask(client, GROUP_PROMPT.format(document=body[:16000]), max_tokens=6000)
     def number(key):
         value = payload.get(key)
-        return float(value) if isinstance(value, (int, float)) else None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value)
 
     if number("group_capex_stated") is not None:
         payload["group_capex"] = number("group_capex_stated")

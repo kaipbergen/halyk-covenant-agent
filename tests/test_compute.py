@@ -83,6 +83,15 @@ class TestQuantityAggregation:
         values = quantities(state, {"group": {"group_capex": 12345.0}})
         assert values["GROUP_CAPEX"] == 12345.0
 
+    def test_a_boolean_group_figure_is_treated_as_absent_not_coerced_to_1_or_0(self, ledger_of):
+        # bool is a subclass of int, so a malformed-but-JSON-valid True/False
+        # group figure must not silently become 1.0/0.0 -- same bug class as
+        # formula.py's and pipeline.py's threshold coercion (DEVLOG 2026-12-16).
+        categories = ledger_of(*(make_txn("TXN-P1-0001", -1.0, category="operating_expenses"),))
+        state = apply_adjustments("P1", {}, categories)
+        values = quantities(state, {"group": {"group_capex": True}})
+        assert "GROUP_CAPEX" not in values
+
     def test_disclosed_off_ledger_obligation(self, ledger_of):
         categories = ledger_of(*(make_txn("TXN-P1-0001", -1.0, category="taxes"),))
         facts = {"adjustments": {"off_ledger_obligations": [{"category": "taxes", "amount": 777.0}]}}

@@ -293,8 +293,9 @@ def quantities(state: Adjusted, facts: dict) -> dict[str, float]:
         ("GROUP_TOTAL_DEBT", "group_total_debt"),
         ("GROUP_EBITDA", "group_ebitda"),
     ):
-        if isinstance(group.get(key), (int, float)):
-            values[name] = float(group[key])
+        value = group.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            values[name] = float(value)
 
     for quarter in (1, 2, 3, 4):
         values[f"REVENUE_Q{quarter}"] = sum(
