@@ -1,5 +1,81 @@
 # Devlog
 
+## 2026-12-30
+
+Closed both items left open on 2026-12-16's list -- `ingest.py` and
+`vision.py` were the last two pipeline modules with no dedicated test file:
+
+1. `tests/test_ingest.py`: `extract_document`'s low-text-page detection,
+   built against real tiny PDFs generated in-memory with `pymupdf` (a real
+   text page, a raster-image-only page, a vector-drawing-only page -- the
+   case the module's own docstring calls out as needing no "and has an
+   image" condition), plus `rasterize_page`'s on-disk cache and
+   `ingest_corpus`/`load_index`'s JSON round trip.
+2. `tests/test_vision.py`: `read_identity`/`read_table`'s tolerance of a
+   failed or malformed `vision_consensus` call (including a syntactically
+   valid JSON list, which `parse_json` alone wouldn't reject), and
+   `render_table`'s flattening -- missing fields, `None` cells, a non-list
+   row.
+
+Writing `test_vision.py` meant reading every other small helper that takes
+raw JSON from a model reply, which turned up `jsonio.parse_json` had no
+direct test anywhere despite being the parsing boundary every model-calling
+stage relies on (CLAUDE.md #13/#15's whole determinism story rests on "the
+reply is JSON and nothing else"). Added `tests/test_jsonio.py` for its fence
+stripping, brace/bracket-span fallback, and the final `ValueError`, plus
+`read_json`/`write_json`'s round trip with non-ASCII content.
+
+That same pass through the model-facing helpers turned up a real instance of
+the project's most-repeated bug class, for the third time: `formula.py`'s
+evaluator (2026-12-06) and `pipeline.py`'s fallback cell (2026-12-16) were
+both fixed for the same gap -- `isinstance(value, (int, float))` silently
+accepts a `bool`, since `bool` is a subclass of `int` in Python --
+`extraction.py`'s `read_group_figures()` had the identical gap in its local
+`number()` helper. A malformed-but-JSON-valid `"group_capex_stated": true`
+reply silently became `group_capex=1.0` instead of falling through to the
+PP&E rollforward CLAUDE.md #12 documents; confirmed by hand that the stated
+`True` wins over the correct `21,847,362.55` derivation. `compute.py`'s
+consumption of the resulting group-figures dict had the same gap one call
+site later, so both were fixed together, each with a regression test
+reproducing the silent-wrong-number behavior before the fix. This is
+exactly the covenant path CLAUDE.md #7/#12 flags as needing `GROUP_CAPEX` to
+be right (P5's 6.1), so it is not a cosmetic fix.
+
+Updated the README's "Тесты" section to name `vision.py` among the
+stub-client-tested modules and call out `ingest.py` as the one exception
+that needs real PDF fixtures instead.
+
+Still no `MODAL_API_KEY` this session, so still no live run against the
+public set -- unchanged from every session since 2026-12-06. Test suite:
+225 cases (was 206 at the start of today), zero network/API/model calls
+throughout. Every module in `covenant_agent/` now has a dedicated test
+file except `llm.py`, `metrics.py`, and `config.py`, which the last several
+sessions have judged thin enough (mostly data tables and retry/cache
+plumbing already exercised indirectly through the modules that call them)
+not to be worth one on their own.
+
+Ideas for next time:
+- Still the top priority, now seven sessions running: get a
+  `MODAL_API_KEY` into the environment and do one full
+  `scripts/run_pipeline.py` + `scripts/score_submission.py` pass against
+  the public set. A growing amount of pure-logic coverage, including three
+  now-fixed instances of the bool-coercion bug, is still unconfirmed to
+  compose correctly end to end on a live run.
+- `llm.py`'s `KimiClient.vision_consensus()` voting logic (ties broken by
+  first-seen, empty/unparseable runs losing the vote, the on-disk cache
+  short-circuiting all three runs) is more than plumbing and has no test of
+  its own -- worth it specifically for the voting mechanics, not the HTTP
+  call itself, using a client whose underlying `.chat()` is stubbed to
+  return a fixed sequence of responses.
+- Grepped every `isinstance(x, (int, float))` in the codebase while chasing
+  this session's instance; the other five call sites (`formula.py` x3,
+  `pipeline.py`, both scoring/validation scripts) already exclude `bool`.
+  No fourth instance currently exists, but three unrelated instances in
+  three sessions is a pattern worth a shared helper (e.g. a one-line
+  `is_real_number()` in `metrics.py` or a new `numeric.py`) rather than
+  re-deriving the guard at each call site -- next new numeric-from-JSON
+  code should use it instead of writing the check inline again.
+
 ## 2026-12-16
 
 Closed both items left open on 2026-12-11's list -- classification.py and
